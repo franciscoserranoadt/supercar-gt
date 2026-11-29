@@ -1,7 +1,11 @@
 /* ===== MENÚS, CONTROLES Y BUCLE PRINCIPAL ===== */
+// coche elegido en cada categoría (todos disponibles)
+if (!save.carBy) save.carBy = { gt: CARS[save.car] && CARS[save.car].cls === 'gt' ? save.car : 0, f1: classCars('f1')[0], kart: classCars('kart')[0] };
+let pickNext = null, trackPage = 0, garagePick = false;
+if (save.champ && !save.champ.list) save.champ = null;
 function setState(s) {
   state = s; stateT = 0;
-  if (s === 'title' || s === 'tracks' || s === 'garage' || s === 'settings' || s === 'champ') {
+  if (s === 'title' || s === 'tracks' || s === 'garage' || s === 'settings' || s === 'champ' || s === 'classes') {
     AU.engineOff(); AU.playSong(0);
     if (updatePending) { applyUpdate(); return; }
     if (s !== 'garage') startDemo();
@@ -10,13 +14,14 @@ function setState(s) {
 /* ---------- carrera de exhibición de fondo ---------- */
 let demo = null;
 function startDemo() {
-  if (demo && demo.ti === (save.lastTrack < save.unlocked ? save.lastTrack : 0) && racers.length && player && !player.isPlayer) return;
-  const ti = save.lastTrack < save.unlocked ? save.lastTrack : 0;
+  const dc = TRACKS[save.lastTrack] && TRACKS[save.lastTrack].kart ? 'kart' : (save.cls === 'f1' ? 'f1' : 'gt');
+  const ti = TRACKS[save.lastTrack] ? save.lastTrack : 0;
+  if (demo && demo.ti === ti && demo.cls === dc && racers.length && player && !player.isPlayer) return;
   buildTracks(ti); clearCars();
-  player = { finished: true, prog: -1e9, d: 0, v: 0, isPlayer: false };
-  const field = makeField().slice(0, 5); field[0].m = save.car; field[0].color = PAINT[save.colors[save.car] ?? CARS[save.car].paint];
+  player = { finished: true, prog: -1e9, d: 0, v: 0, isPlayer: false, P: CLASSES[dc].P };
+  const field = makeField(dc).slice(0, 5); field[0].m = save.carBy[dc]; field[0].color = carColor(save.carBy[dc]);
   field.forEach((f, k) => { const r = makeRacer(f.m, f.color, f.name, k, false, carStats(f.m, { motor: 0, grip: 0, nitro: 0 })); setupRival(r, 0.95, k); r.basePow = r.powMul = 0.85; rivals.push(r); racers.push(r); });
-  raceT = 5; demo = { ti }; camInit = false;
+  raceT = 5; demo = { ti, cls: dc }; camInit = false;
 }
 function updateDemo(dt) {
   raceT += dt; physicsStep(dt);
@@ -40,20 +45,45 @@ function drawTitle() {
   uiButton('garage', x, H * 0.64, bw * 0.49, bh * 0.85, 'GARAJE', Object.assign({ fs: 0.4 }, GREY));
   uiButton('settings', x + bw * 0.51, H * 0.64, bw * 0.49, bh * 0.85, 'AJUSTES', Object.assign({ fs: 0.4 }, GREY));
   drawCredits();
-  text('Coche: ' + CARS[save.car].name + (save.trophies ? '   ·   🏆 x' + save.trophies : ''), W / 2, H * 0.83, H * 0.033, '#ffe27a', 'center', 800, true);
+  text('GT · F1 · KARTS  —  ' + TRACKS.length + ' circuitos' + (save.trophies ? '   ·   🏆 x' + save.trophies : ''), W / 2, H * 0.83, H * 0.033, '#ffe27a', 'center', 800, true);
   if (GAME_VERSION) text('v' + GAME_VERSION, H * 0.06, H * 0.95, H * 0.03, 'rgba(255,255,255,0.8)', 'left');
 }
 let trackMode = 'quick';
+/* ---------- elegir categoría ---------- */
+function drawClasses() {
+  const g = ctx; g.fillStyle = 'rgba(5,8,18,0.7)'; g.fillRect(0, 0, W, H);
+  uiButtons = [];
+  text((pickNext && pickNext.champ ? 'CAMPEONATO' : trackMode === 'trial' ? 'CONTRARRELOJ' : 'CARRERA') + ' · ELIGE CATEGORÍA', W / 2, H * 0.1, H * 0.06, '#ffffff', 'center', 900, true);
+  const opts = pickNext && pickNext.champ ? [['gt', 'SUPERCOCHES GT', 'Campeonato de 6 carreras', '#c8101a'], ['f1short', 'FÓRMULA 1 · CORTO', '8 grandes premios', '#1d5fe0'], ['f1', 'FÓRMULA 1 · TEMPORADA', '24 grandes premios', '#0b4fa8'], ['kart', 'KARTS', '4 carreras', '#f5a400']]
+    : [['gt', 'SUPERCOCHES GT', classTracks('gt').length + ' circuitos reales · 6 coches', '#c8101a'], ['f1', 'FÓRMULA 1', classTracks('f1').length + ' circuitos reales · 6 equipos', '#1d5fe0'], ['kart', 'KARTS', classTracks('kart').length + ' circuitos de karting · 4 karts', '#f5a400']];
+  const n = opts.length, gap = H * 0.03, cw = Math.min((W - H * 0.3 - gap * (n - 1)) / n, H * 0.62), ch = H * 0.6, x0 = W / 2 - (n * cw + (n - 1) * gap) / 2, y = H * 0.2;
+  opts.forEach(([k, name, sub, col], i) => {
+    const x = x0 + i * (cw + gap);
+    uiButtons.push({ id: 'cls:' + k, x, y, w: cw, h: ch });
+    g.save(); rr(g, x, y, cw, ch, H * 0.03); g.clip();
+    const gr = g.createLinearGradient(0, y, 0, y + ch); gr.addColorStop(0, shade(col, 0.15)); gr.addColorStop(1, shade(col, -0.55)); g.fillStyle = gr; g.fillRect(x, y, cw, ch);
+    // silueta del vehículo
+    g.fillStyle = 'rgba(255,255,255,0.16)'; const cx = x + cw / 2, cy = y + ch * 0.4, sz = cw * 0.36;
+    if (k.startsWith('f1')) { g.fillRect(cx - sz, cy, sz * 2, sz * 0.12); g.fillRect(cx - sz * 1.05, cy - sz * 0.22, sz * 0.18, sz * 0.34); g.fillRect(cx + sz * 0.85, cy + sz * 0.02, sz * 0.25, sz * 0.12); for (const wx of [-0.7, 0.62]) { g.beginPath(); g.arc(cx + wx * sz, cy + sz * 0.12, sz * 0.2, 0, Math.PI * 2); g.fill(); } }
+    else if (k === 'kart') { g.fillRect(cx - sz * 0.8, cy + sz * 0.05, sz * 1.6, sz * 0.1); g.beginPath(); g.arc(cx - sz * 0.15, cy - sz * 0.35, sz * 0.17, 0, Math.PI * 2); g.fill(); g.fillRect(cx - sz * 0.3, cy - sz * 0.2, sz * 0.3, sz * 0.28); for (const wx of [-0.6, 0.6]) { g.beginPath(); g.arc(cx + wx * sz, cy + sz * 0.15, sz * 0.14, 0, Math.PI * 2); g.fill(); } }
+    else { g.beginPath(); g.moveTo(cx - sz, cy + sz * 0.15); g.lineTo(cx - sz, cy - sz * 0.05); g.quadraticCurveTo(cx - sz * 0.3, cy - sz * 0.4, cx + sz * 0.2, cy - sz * 0.2); g.lineTo(cx + sz, cy - sz * 0.02); g.lineTo(cx + sz, cy + sz * 0.15); g.fill(); for (const wx of [-0.6, 0.6]) { g.beginPath(); g.arc(cx + wx * sz, cy + sz * 0.15, sz * 0.16, 0, Math.PI * 2); g.fill(); } }
+    g.restore();
+    g.strokeStyle = '#ffcc00'; g.lineWidth = PX * 2; rr(g, x, y, cw, ch, H * 0.03); g.stroke();
+    text(name, x + cw / 2, y + ch * 0.74, Math.min(ch * 0.075, cw * 0.075), '#ffffff', 'center', 900, true);
+    text(sub, x + cw / 2, y + ch * 0.86, Math.min(ch * 0.045, cw * 0.05), '#ffe27a', 'center', 700);
+  });
+  uiButton('back', H * 0.05, H * 0.035, H * 0.3, H * 0.1, '◀ VOLVER', Object.assign({ fs: 0.36 }, GREY));
+}
 function drawTracks() {
   const g = ctx; g.fillStyle = 'rgba(5,8,18,0.7)'; g.fillRect(0, 0, W, H);
   uiButtons = [];
-  text(trackMode === 'trial' ? 'CONTRARRELOJ · ELIGE CIRCUITO' : 'CARRERA · ELIGE CIRCUITO', W / 2, H * 0.09, H * 0.06, '#ffffff', 'center', 900, true);
+  const list = classTracks(raceCls), per = 6, pages = Math.ceil(list.length / per); trackPage = clamp(trackPage, 0, pages - 1);
+  text((trackMode === 'trial' ? 'CONTRARRELOJ' : 'CARRERA') + ' · ' + CLASSES[raceCls].short + ' · ELIGE CIRCUITO', W / 2, H * 0.09, H * 0.055, '#ffffff', 'center', 900, true);
   drawCredits();
-  const cols = 3, gap = H * 0.035, cw = Math.min((W - H * 0.3 - gap * (cols - 1)) / cols, H * 0.75), ch = H * 0.34;
+  const cols = 3, gap = H * 0.035, cw = Math.min((W - H * 0.55 - gap * (cols - 1)) / cols, H * 0.72), ch = H * 0.34;
   const x0 = W / 2 - (cols * cw + (cols - 1) * gap) / 2, y0 = H * 0.17;
-  TRACKS.forEach((t, i) => {
-    const x = x0 + (i % cols) * (cw + gap), y = y0 + Math.floor(i / cols) * (ch + gap), th = THEMES[t.theme];
-    const locked = i >= save.unlocked && trackMode !== 'trial';
+  list.slice(trackPage * per, trackPage * per + per).forEach((i, n) => {
+    const t = TRACKS[i], x = x0 + (n % cols) * (cw + gap), y = y0 + Math.floor(n / cols) * (ch + gap), th = THEMES[t.theme];
     uiButtons.push({ id: 'track:' + i, x, y, w: cw, h: ch });
     g.save(); rr(g, x, y, cw, ch, H * 0.025); g.clip();
     const sg = g.createLinearGradient(0, y, 0, y + ch); sg.addColorStop(0, th.sky[0]); sg.addColorStop(0.55, th.sky[1]); sg.addColorStop(0.56, th.grass); sg.addColorStop(1, shade(th.grass, -0.4));
@@ -61,20 +91,21 @@ function drawTracks() {
     g.fillStyle = 'rgba(0,0,0,0.3)'; g.fillRect(x, y, cw, ch);
     drawTrackMap(i, x + cw * 0.5, y + ch * 0.33, ch * 0.5, null);
     g.fillStyle = 'rgba(0,0,0,0.5)'; g.fillRect(x, y + ch * 0.62, cw, ch * 0.38);
-    if (locked) { g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(x, y, cw, ch); }
     g.restore();
-    g.strokeStyle = locked ? 'rgba(255,255,255,0.2)' : '#ffcc00'; g.lineWidth = PX * 2; rr(g, x, y, cw, ch, H * 0.025); g.stroke();
-    text(t.name.toUpperCase(), x + cw / 2, y + ch * 0.72, ch * 0.14, '#ffffff', 'center', 900, true);
-    text(t.country + ' · ' + (t.len / 1000).toFixed(1) + ' km', x + cw / 2, y + ch * 0.85, ch * 0.075, '#cfd8e3', 'center', 700);
-    if (locked) { text('🔒', x + cw * 0.9, y + ch * 0.13, ch * 0.13, '#fff'); text('Sube al podio en ' + TRACKS[i - 1].name, x + cw / 2, y + ch * 0.94, ch * 0.065, '#ffb3b3', 'center', 700); }
-    else {
-      const b = trackMode === 'trial' ? (save.ghosts[String(i)] || {}).t : save.bestLap[String(i)], pd = save.podiums[String(i)];
-      text(b ? 'Vuelta rápida: ' + fmtTime(b) : 'Sin tiempo', x + cw / 2, y + ch * 0.94, ch * 0.065, '#ffe27a', 'center', 700);
-      if (pd && trackMode !== 'trial') text(['🥇', '🥈', '🥉'][pd - 1], x + cw * 0.9, y + ch * 0.13, ch * 0.13, '#fff');
-    }
+    g.strokeStyle = '#ffcc00'; g.lineWidth = PX * 2; rr(g, x, y, cw, ch, H * 0.025); g.stroke();
+    text(t.name.toUpperCase(), x + cw / 2, y + ch * 0.72, Math.min(ch * 0.12, cw * 0.075), '#ffffff', 'center', 900, true);
+    text(t.country + ' · ' + (t.len / 1000).toFixed(1) + ' km', x + cw / 2, y + ch * 0.85, ch * 0.07, '#cfd8e3', 'center', 700);
+    const tk = trackKey(i, raceCls), b = trackMode === 'trial' ? (save.ghosts[tk] || {}).t : save.bestLap[tk], pd = save.podiums[tk];
+    text(b ? 'Vuelta rápida: ' + fmtTime(b) : 'Sin tiempo', x + cw / 2, y + ch * 0.94, ch * 0.065, '#ffe27a', 'center', 700);
+    if (pd && trackMode !== 'trial') text(['🥇', '🥈', '🥉'][pd - 1], x + cw * 0.9, y + ch * 0.13, ch * 0.13, '#fff');
   });
+  if (pages > 1) {
+    uiButton('tpage:-1', H * 0.04, H * 0.45, H * 0.13, H * 0.17, '◀', Object.assign({ fs: 0.5 }, trackPage > 0 ? {} : GREY));
+    uiButton('tpage:1', W - H * 0.17, H * 0.45, H * 0.13, H * 0.17, '▶', Object.assign({ fs: 0.5 }, trackPage < pages - 1 ? {} : GREY));
+    text('Página ' + (trackPage + 1) + ' de ' + pages + '  ·  desliza con las flechas', W / 2, H * 0.965, H * 0.032, '#9fb3c8', 'center', 700);
+  }
   uiButton('back', H * 0.05, H * 0.035, H * 0.3, H * 0.1, '◀ VOLVER', Object.assign({ fs: 0.36 }, GREY));
-  text('Dificultad: ' + ['Fácil', 'Normal', 'Difícil'][save.diff], W / 2, H * 0.965, H * 0.033, '#9fb3c8', 'center', 700);
+  text('Coche: ' + CARS[save.carBy[raceCls]].name + ' · Dificultad: ' + ['Fácil', 'Normal', 'Difícil'][save.diff], W - H * 0.05, H * 0.17 - H * 0.04, H * 0.03, '#9fb3c8', 'right', 700);
 }
 function champTable() { const c = save.champ; return Object.entries(c.pts).sort((a, b) => b[1] - a[1]); }
 function drawChamp() {
@@ -83,12 +114,13 @@ function drawChamp() {
   if (!save.champ || save.champ.final) {
     text('CAMPEONATO SUPERCAR GP', W / 2, H * 0.12, H * 0.065, '#ffd24a', 'center', 900, true);
     if (save.champ && save.champ.final) text('Último campeonato: ' + save.champ.final + 'º puesto', W / 2, H * 0.22, H * 0.04, '#ffffff', 'center', 800);
-    text('6 carreras, una en cada circuito. Puntos: 25-18-15-12-10-8-6-4.', W / 2, H * 0.35, H * 0.035, '#cfd8e3', 'center', 700);
+    text('Puntos por carrera: 25-18-15-12-10-8-6-4.', W / 2, H * 0.35, H * 0.035, '#cfd8e3', 'center', 700);
     text('Premio final: ₵ 8.000 al campeón, ₵ 5.000 al 2º y ₵ 3.000 al 3º.', W / 2, H * 0.42, H * 0.035, '#cfd8e3', 'center', 700);
     uiButton('champNew', W / 2 - H * 0.35, H * 0.55, H * 0.7, H * 0.12, '▶ EMPEZAR CAMPEONATO', { fs: 0.36 });
+    text('Elige GT, Fórmula 1 (corto o temporada completa) o Karts', W / 2, H * 0.73, H * 0.032, '#9fb3c8', 'center', 700);
   } else {
-    const c = save.champ, nx = TRACKS[c.round];
-    text('CAMPEONATO · CARRERA ' + (c.round + 1) + ' DE ' + TRACKS.length, W / 2, H * 0.09, H * 0.055, '#ffd24a', 'center', 900, true);
+    const c = save.champ, nx = TRACKS[c.list[c.round]];
+    text(CLASSES[c.cls].short + ' · CARRERA ' + (c.round + 1) + ' DE ' + c.list.length, W / 2, H * 0.09, H * 0.055, '#ffd24a', 'center', 900, true);
     const px = W * 0.08, pw = W * 0.46, py = H * 0.17, ph = H * 0.74; panel(px, py, pw, ph, 0.7);
     champTable().forEach(([n, pts], k) => {
       const y = py + ph * 0.07 + k * ph * 0.113, me = n === 'TÚ';
@@ -101,7 +133,7 @@ function drawChamp() {
     panel(qx, py, qw, ph * 0.55, 0.7);
     text('Siguiente carrera', qx + qw / 2, py + ph * 0.08, H * 0.035, '#9fb3c8', 'center', 700);
     text(nx.name.toUpperCase(), qx + qw / 2, py + ph * 0.18, H * 0.065, '#fff', 'center', 900, true);
-    drawTrackMap(c.round, qx + qw / 2, py + ph * 0.38, H * 0.2, null);
+    drawTrackMap(c.list[c.round], qx + qw / 2, py + ph * 0.38, H * 0.2, null);
     uiButton('champGo', qx, py + ph * 0.62, qw, H * 0.11, '▶ CORRER', { fs: 0.42 });
     uiButton('champQuit', qx, py + ph * 0.62 + H * 0.14, qw, H * 0.09, 'ABANDONAR', Object.assign({ fs: 0.34 }, GREY));
   }
@@ -119,20 +151,22 @@ function statBar(label, v, x, y, w, extra) {
 let garageTab = 0;
 function drawGarageUI() {
   const g = ctx; uiButtons = [];
-  const m = garageIdx, c = CARS[m], owned = save.owned.includes(m), st = carStats(m), base = carStats(m, { motor: 0, grip: 0, nitro: 0 });
-  const color = PAINT[save.colors[m] ?? c.paint];
+  const m = garageIdx, c = CARS[m], owned = true, st = carStats(m), base = carStats(m, { motor: 0, grip: 0, nitro: 0 });
+  const cl = classCars(c.cls), topMax = Math.max(...cl.map(i => CARS[i].top)) * 1.08, accMax = Math.max(...cl.map(i => CARS[i].acc)) * 1.25, gripMax = Math.max(...cl.map(i => CARS[i].grip)) * 1.2;
+  const color = carColor(m);
   uiButton('gprev', H * 0.05, H * 0.45, H * 0.12, H * 0.15, '◀', Object.assign({ fs: 0.5 }, GREY));
   uiButton('gnext', W * 0.6 - H * 0.17, H * 0.45, H * 0.12, H * 0.15, '▶', Object.assign({ fs: 0.5 }, GREY));
-  text((m + 1) + ' / ' + CARS.length, W * 0.3, H * 0.93, H * 0.035, '#9fb3c8', 'center', 700);
+  { const L = garagePick ? classCars(raceCls) : CARS.map((q, i) => i); text(CLASSES[c.cls].name + '  ·  ' + (L.indexOf(m) + 1) + ' / ' + L.length, W * 0.3, H * 0.93, H * 0.035, '#9fb3c8', 'center', 700); }
+  if (garagePick) text('ELIGE TU ' + (c.cls === 'kart' ? 'KART' : c.cls === 'f1' ? 'MONOPLAZA' : 'COCHE'), W * 0.3, H * 0.08, H * 0.05, '#ffffff', 'center', 900, true);
   const px = W * 0.62, pw = W - px - H * 0.05;
   panel(px, H * 0.14, pw, H * 0.83, 0.78);
   text(c.name.toUpperCase(), px + pw / 2, H * 0.21, H * 0.055, '#ffffff', 'center', 900, true);
   text(c.tag, px + pw / 2, H * 0.27, H * 0.03, '#ffcc00', 'center', 700, true);
   const sx = px + pw * 0.08, sw = pw * 0.84;
   if (!owned || garageTab === 0) {
-    statBar('Velocidad  ' + Math.round(st.top) + ' km/h', (base.top - 290) / 90, sx, H * 0.36, sw, (st.top - base.top) / 90);
-    statBar('Aceleración', (base.acc - 0.85) / 0.65, sx, H * 0.44, sw, (st.acc - base.acc) / 0.65);
-    statBar('Agarre', (base.grip - 0.85) / 0.5, sx, H * 0.52, sw, (st.grip - base.grip) / 0.5);
+    statBar('Velocidad  ' + Math.round(st.top) + ' km/h', base.top / topMax, sx, H * 0.36, sw, (st.top - base.top) / topMax);
+    statBar('Aceleración', base.acc / accMax, sx, H * 0.44, sw, (st.acc - base.acc) / accMax);
+    statBar('Agarre', base.grip / gripMax, sx, H * 0.52, sw, (st.grip - base.grip) / gripMax);
     statBar('Nitro', (base.nitro - 2.5) / 4, sx, H * 0.6, sw, (st.nitro - base.nitro) / 4);
     const ps = Math.min(sw / PAINT.length * 0.82, H * 0.05), pg = (sw - ps * PAINT.length) / (PAINT.length - 1);
     PAINT.forEach((p, i) => {
@@ -155,9 +189,9 @@ function drawGarageUI() {
     uiButton('gtab:0', sx, H * 0.75, sw * 0.48, H * 0.075, 'PINTURA', garageTab === 0 ? { fs: 0.36 } : Object.assign({ fs: 0.36 }, GREY));
     uiButton('gtab:1', sx + sw * 0.52, H * 0.75, sw * 0.48, H * 0.075, 'MEJORAS', garageTab === 1 ? { fs: 0.36 } : Object.assign({ fs: 0.36 }, GREY));
   }
-  const inUse = save.car === m, label = inUse ? '✓ EN USO' : owned ? 'ELEGIR' : '₵ ' + fmtNum(c.price);
-  uiButton('gbuy', sx, H * 0.85, sw, H * 0.09, label, inUse ? { c1: '#2fbf5b', c2: '#167a35', fs: 0.42 } : owned ? { fs: 0.42 } : { c1: save.credits >= c.price ? '#ffcc00' : '#777', c2: save.credits >= c.price ? '#c98a00' : '#444', tc: '#1a1200', fs: 0.42 });
-  if (!owned && save.credits < c.price) text('Te faltan ₵ ' + fmtNum(c.price - save.credits), W * 0.3, H * 0.86, H * 0.034, '#ffb3b3', 'center', 700);
+  const inUse = save.carBy[c.cls] === m;
+  if (garagePick) uiButton('gpick', sx, H * 0.85, sw, H * 0.09, pickNext && pickNext.champ ? '✓ ELEGIR · CAMPEONATO ▶' : '✓ ELEGIR · CIRCUITO ▶', { c1: '#2fbf5b', c2: '#167a35', fs: 0.36 });
+  else uiButton('gpick', sx, H * 0.85, sw, H * 0.09, inUse ? '✓ EN USO' : 'ELEGIR', inUse ? { c1: '#2fbf5b', c2: '#167a35', fs: 0.42 } : { fs: 0.42 });
   uiButton('back', H * 0.05, H * 0.035, H * 0.3, H * 0.1, '◀ VOLVER', Object.assign({ fs: 0.36 }, GREY));
   drawCredits();
 }
@@ -217,12 +251,11 @@ function drawResults() {
   text('Vuelta rápida: ' + fmtTime(R.bestLap), qx + qw / 2, py + ph * 0.29, H * 0.032, '#ffffff', 'center', 700);
   if (R.rec) text('¡Récord del circuito!', qx + qw / 2, py + ph * 0.37, H * 0.03, '#3dff7a', 'center', 800);
   if (R.champ) text(R.champ.final ? 'Campeonato terminado: ' + R.champ.final + 'º' : 'Campeonato: ' + (champTable().findIndex(e => e[0] === 'TÚ') + 1) + 'º provisional', qx + qw / 2, py + ph * 0.45, H * 0.03, '#ffd24a', 'center', 800);
-  else if (R.newTrack && save.unlocked > trackIdx + 1) text('Desbloqueado: ' + TRACKS[trackIdx + 1].name, qx + qw / 2, py + ph * 0.45, H * 0.03, '#3dd6ff', 'center', 800);
   const bh = H * 0.095;
   if (mode === 'champ') uiButton(save.champ && !save.champ.final ? 'champHub' : 'menu', qx, py + ph * 0.58, qw, bh, save.champ && !save.champ.final ? 'CLASIFICACIÓN ▶' : 'MENÚ', { fs: 0.38 });
   else {
     uiButton('again', qx, py + ph * 0.58, qw, bh, '↻ REPETIR', Object.assign({ fs: 0.38 }, GREY));
-    if (mode === 'quick' && trackIdx + 1 < save.unlocked) uiButton('nextTrack', qx, py + ph * 0.58 + bh * 1.2, qw, bh, 'SIGUIENTE ▶', { fs: 0.38 });
+    if (mode === 'quick') uiButton('nextTrack', qx, py + ph * 0.58 + bh * 1.2, qw, bh, 'SIGUIENTE ▶', { fs: 0.38 });
     uiButton('menu', qx, py + ph * 0.58 + bh * 2.4, qw, bh, 'MENÚ', Object.assign({ fs: 0.38 }, GREY));
   }
   drawCredits();
@@ -245,17 +278,31 @@ function doAction(id) {
   const [a, v] = id.split(':'), n = Number(v);
   switch (a) {
     case 'champ': case 'champHub': setState('champ'); break;
-    case 'champNew': save.champ = { round: 0, pts: { 'TÚ': 0 }, field: makeField(), final: 0 }; save.champ.field.forEach(f => save.champ.pts[f.name] = 0); persist(); setState('champ'); break;
-    case 'champGo': startRace(save.champ.round, 'champ'); break;
+    case 'champNew': pickNext = { champ: true }; setState('classes'); break;
+    case 'champGo': startRace(save.champ.list[save.champ.round], 'champ'); break;
+    case 'cls': {
+      raceCls = v === 'kart' ? 'kart' : v.startsWith('f1') ? 'f1' : 'gt'; if (raceCls !== 'kart') save.cls = raceCls;
+      pickNext = Object.assign(pickNext || {}, { key: v }); garageIdx = save.carBy[raceCls]; garageTab = 0; garagePick = true; trackPage = 0; persist(); setState('garage'); break;
+    }
+    case 'gpick': {
+      save.carBy[CARS[garageIdx].cls] = garageIdx; save.car = garageIdx; persist(); AU.coin();
+      if (garagePick && pickNext && pickNext.champ) {
+        const cls = raceCls, list = champTracks(pickNext.key);
+        save.champ = { key: pickNext.key, cls, list, round: 0, pts: { 'TÚ': 0 }, field: makeField(cls), final: 0 }; save.champ.field.forEach(f => save.champ.pts[f.name] = 0);
+        persist(); pickNext = null; garagePick = false; setState('champ');
+      } else if (garagePick) { garagePick = false; setState('tracks'); }
+      break;
+    }
+    case 'tpage': trackPage += n; break;
     case 'champQuit': save.champ = null; persist(); break;
-    case 'quick': trackMode = 'quick'; setState('tracks'); break;
-    case 'trial': trackMode = 'trial'; setState('tracks'); break;
-    case 'garage': garageIdx = save.car; garageTab = 0; setState('garage'); break;
+    case 'quick': trackMode = 'quick'; pickNext = null; setState('classes'); break;
+    case 'trial': trackMode = 'trial'; pickNext = null; setState('classes'); break;
+    case 'garage': garageIdx = save.car; garageTab = 0; garagePick = false; setState('garage'); break;
     case 'settings': setState('settings'); break;
-    case 'back': case 'menu': setState('title'); break;
-    case 'track': if (n < save.unlocked || trackMode === 'trial') startRace(n, trackMode); else AU.bump(); break;
-    case 'gprev': garageIdx = mod(garageIdx - 1, CARS.length); garageTab = 0; break;
-    case 'gnext': garageIdx = mod(garageIdx + 1, CARS.length); garageTab = 0; break;
+    case 'back': if (state === 'tracks') { garagePick = true; setState('garage'); } else if (state === 'garage' && garagePick) setState('classes'); else setState('title'); break;
+    case 'menu': setState('title'); break;
+    case 'track': startRace(n, trackMode); break;
+    case 'gprev': case 'gnext': { const L = garagePick ? classCars(raceCls) : CARS.map((c, i) => i), k = L.indexOf(garageIdx); garageIdx = L[mod(k + (a === 'gnext' ? 1 : -1), L.length)]; garageTab = 0; break; }
     case 'gtab': garageTab = n; break;
     case 'gbuy': {
       const c = CARS[garageIdx];
@@ -283,7 +330,7 @@ function doAction(id) {
     case 'restart': paused = false; startRace(trackIdx, mode); break;
     case 'quit': paused = false; setState('title'); break;
     case 'again': startRace(trackIdx, mode); break;
-    case 'nextTrack': startRace(Math.min(trackIdx + 1, save.unlocked - 1), 'quick'); break;
+    case 'nextTrack': { const L = classTracks(raceCls); startRace(L[(L.indexOf(trackIdx) + 1) % L.length], 'quick'); break; }
   }
 }
 function setPause(on) {
@@ -370,7 +417,7 @@ function frame(now) {
       if (state === 'results') { updateRace(dt); for (const r of racers) poseCar(r, dt); updateCamera(dt, player, true); updateWorldFx(dt, player.car.position); updateFx(dt); }
       else updateDemo(dt);
       renderer.render(scene, camera);
-      if (state === 'title') drawTitle(); else if (state === 'tracks') drawTracks(); else if (state === 'champ') drawChamp();
+      if (state === 'title') drawTitle(); else if (state === 'tracks') drawTracks(); else if (state === 'champ') drawChamp(); else if (state === 'classes') drawClasses();
       else if (state === 'settings') drawSettings(); else if (state === 'results') drawResults();
     }
   } catch (e) { errMsg = String(e && e.stack || e); }
@@ -385,4 +432,4 @@ function boot() {
   requestAnimationFrame(t => { lastT = t; frame(t); });
 }
 boot();
-if (/[?&]debug/.test(location.search) || !window.Android) window.__g = { get scene() { return scene; }, trackCheck, buildTracks, aiInputs, physicsStep, updateRace, input, sampleAt, headingOf, get mode() { return mode; }, startRace, setState, doAction, save, T, get player() { return player; }, get state() { return state; }, get racers() { return racers; }, get raceT() { return raceT; }, set raceT(v) { raceT = v; }, get fps() { return frameAvg; }, standings };
+if (/[?&]debug/.test(location.search) || !window.Android) window.__g = { AU, TRACKS, CARS, CLASSES, get track() { return track; }, get scene() { return scene; }, trackCheck, buildTracks, aiInputs, physicsStep, updateRace, input, sampleAt, headingOf, get mode() { return mode; }, startRace, setState, doAction, save, T, get player() { return player; }, get state() { return state; }, get racers() { return racers; }, get raceT() { return raceT; }, set raceT(v) { raceT = v; }, get fps() { return frameAvg; }, standings };

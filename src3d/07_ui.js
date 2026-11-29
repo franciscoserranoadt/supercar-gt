@@ -96,7 +96,7 @@ function drawHUD() {
   panel(tx, s * 0.4, s * 6.2, s * 3, 0.5);
   text('VUELTA ' + Math.min(p.lap, track.laps) + '/' + track.laps, tx + s * 3.1, s * 1.05, s * 0.6, '#ffd24a', 'center', 900, true);
   text(fmtTime(Math.max(0, raceT - p.lapStart)), tx + s * 3.1, s * 1.95, s * 0.8, '#ffffff', 'center', 800);
-  const bl = mode === 'trial' && save.ghosts[String(trackIdx)] ? save.ghosts[String(trackIdx)].t : save.bestLap[String(trackIdx)];
+  const tk = trackKey(trackIdx, raceCls), bl = mode === 'trial' && save.ghosts[tk] ? save.ghosts[tk].t : save.bestLap[tk];
   text('Récord ' + (bl ? fmtTime(bl) : '--'), tx + s * 3.1, s * 2.75, s * 0.45, '#9fb3c8', 'center', 700);
   // mapa
   const ms = H * 0.3, mx = s * 0.4, my = s * 3.7;
@@ -107,7 +107,7 @@ function drawHUD() {
   g.save(); g.lineCap = 'round';
   g.fillStyle = 'rgba(10,12,22,0.55)'; g.beginPath(); g.arc(cx, cy, R * 1.12, 0, Math.PI * 2); g.fill();
   g.lineWidth = s * 0.3; g.strokeStyle = 'rgba(255,255,255,0.15)'; g.beginPath(); g.arc(cx, cy, R * 0.85, Math.PI * 0.75, Math.PI * 2.25); g.stroke();
-  const f = clamp(kmh / 380, 0, 1), sg = g.createLinearGradient(cx - R, 0, cx + R, 0);
+  const f = clamp(kmh / (p.stats.top + 30), 0, 1), sg = g.createLinearGradient(cx - R, 0, cx + R, 0);
   sg.addColorStop(0, '#3dd6ff'); sg.addColorStop(0.7, '#ffd24a'); sg.addColorStop(1, '#ff3b3b');
   g.strokeStyle = sg; g.beginPath(); g.arc(cx, cy, R * 0.85, Math.PI * 0.75, Math.PI * (0.75 + 1.5 * f)); g.stroke();
   g.restore();
@@ -200,11 +200,11 @@ function buildGarage() {
   return garage;
 }
 function garageCar() {
-  const m = garageIdx, color = PAINT[save.colors[m] ?? CARS[m].paint], k = m + color;
+  const m = garageIdx, color = carColor(m), k = m + color;
   if (k === garageCarKey) return;
   garageCarKey = k;
   while (garage.holder.children.length) garage.holder.remove(garage.holder.children[0]);
-  const car = buildCar(m, color); car.position.y = 0.12; garage.holder.add(car);
+  const car = buildCar(m, color); car.position.y = 0.12; const sc = clamp(4.6 / CARS[m].st.len, 0.82, 2.3); car.scale.setScalar(sc); garage.holder.add(car);
 }
 function renderGarage(dt) {
   buildGarage(); garageCar();

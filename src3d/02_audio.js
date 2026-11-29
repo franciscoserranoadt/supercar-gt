@@ -103,26 +103,58 @@ const AU = {
     const e = this.eng; if (!e) return; const t = this.ac.currentTime;
     e.cut.gain.cancelScheduledValues(t); e.cut.gain.setValueAtTime(0.35, t); e.cut.gain.linearRampToValueAtTime(1, t + 0.12);
   },
-  engineOn() {
-    if (!this.ac || this.eng) return;
-    const a = this.ac, e = {};
-    // motor: fundamental, subarmónico y armónicos, saturación y filtro
-    e.oscs = [['sawtooth', 1, 0.5], ['sine', 0.5, 0.8], ['sawtooth', 2.003, 0.18], ['square', 1.498, 0.08]].map(([type, mul, vol]) => {
-      const o = a.createOscillator(); o.type = type; const g = a.createGain(); g.gain.value = vol; o.connect(g); return { o, g, mul };
-    });
-    e.mix = a.createGain(); e.mix.gain.value = 0.6;
-    for (const x of e.oscs) x.g.connect(e.mix);
-    // modulación de amplitud = pulsos de combustión
-    e.am = a.createGain(); e.am.gain.value = 0.75;
-    e.lfo = a.createOscillator(); e.lfo.type = 'sine'; const lfoG = a.createGain(); lfoG.gain.value = 0.25;
-    e.lfo.connect(lfoG); lfoG.connect(e.am.gain);
+  // perfiles de motor: pulsos por ciclo, irregularidad, resonancias y rango de vueltas
+  ENG: {
+    v12:  { cyl: 12, two: false, rpm: [950, 8800], uneven: 0.04, ring: [5.2, 11.5], decay: 0.55, lp: [700, 5200], body: 220, gain: 0.55, whine: 0 },
+    v10:  { cyl: 10, two: false, rpm: [950, 8700], uneven: 0.05, ring: [4.6, 10.2], decay: 0.5, lp: [650, 5000], body: 200, gain: 0.55, whine: 0 },
+    f6:   { cyl: 6, two: false, rpm: [900, 9000], uneven: 0.03, ring: [3.4, 8.1], decay: 0.45, lp: [600, 4600], body: 180, gain: 0.6, whine: 0.25 },
+    v8:   { cyl: 8, two: false, rpm: [800, 8000], uneven: 0.22, ring: [3.1, 7.3], decay: 0.6, lp: [500, 4200], body: 130, gain: 0.62, whine: 0.35 },
+    f1:   { cyl: 6, two: false, rpm: [4200, 12500], uneven: 0.03, ring: [6.0, 13.0], decay: 0.4, lp: [1200, 7000], body: 420, gain: 0.5, whine: 1 },
+    kart: { cyl: 1, two: true, rpm: [2800, 15000], uneven: 0.0, ring: [3.0, 7.5], decay: 0.35, lp: [900, 4200], body: 900, gain: 0.45, whine: 0 }
+  },
+  engineBuffer(type) {
+    this._eb = this._eb || {};
+    if (this._eb[type]) return this._eb[type];
+    const E = this.ENG[type], a = this.ac, R0 = 3000, cyc = (E.two ? 60 : 120) / R0, n = Math.round(a.sampleRate * cyc), sr = a.sampleRate;
+    const buf = a.createBuffer(1, n, sr), d = buf.getChannelData(0);
+    let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const pulseLen = cyc / E.cyl, f0 = 1 / pulseLen;
+    for (let c = 0; c < E.cyl; c++) {
+      const start = (c + (rnd() - 0.5) * E.uneven) * pulseLen, amp = 0.8 + rnd() * 0.4, ph = rnd() * 6.28;
+      for (let k = 0; k < n; k++) {
+        let t = k / sr - start; if (t < 0) t += cyc;
+        if (t > pulseLen * 3) continue;
+        const env = Math.exp(-t / (pulseLen * E.decay)) * (1 - Math.exp(-t / (pulseLen * 0.06)));
+        d[k] += amp * env * (0.9 * Math.sin(2 * Math.PI * f0 * 0.5 * t) + 0.55 * Math.sin(2 * Math.PI * f0 * E.ring[0] * t + ph) + 0.25 * Math.sin(2 * Math.PI * f0 * E.ring[1] * t + ph * 2));
+      }
+    }
+    // ruido de combustión (periódico, por eso suena a motor y no a viento)
+    for (let k = 0; k < n; k++) { const ph = (k / n * E.cyl) % 1; d[k] += (rnd() - 0.5) * 0.35 * Math.exp(-ph * 6); }
+    let mx = 0; for (let k = 0; k < n; k++) mx = Math.max(mx, Math.abs(d[k])); for (let k = 0; k < n; k++) d[k] /= mx;
+    return (this._eb[type] = { buf, R0: E.two ? R0 : R0 });
+  },
+  engineOn(type) {
+    type = type || 'v12';
+    if (!this.ac) return;
+    if (this.eng && this.eng.type === type) return;
+    if (this.eng) this.engineOff(true);
+    const a = this.ac, e = { type, E: this.ENG[type] }, eb = this.engineBuffer(type);
+    e.R0 = eb.R0;
+    e.src = a.createBufferSource(); e.src.buffer = eb.buf; e.src.loop = true;
+    e.src2 = a.createBufferSource(); e.src2.buffer = eb.buf; e.src2.loop = true;   // segunda capa (admisión), algo desafinada
     e.shp = a.createWaveShaper(); e.shp.curve = this.curve; e.shp.oversample = '2x';
-    e.f = a.createBiquadFilter(); e.f.type = 'lowpass'; e.f.frequency.value = 600; e.f.Q.value = 0.9;
-    e.body = a.createBiquadFilter(); e.body.type = 'peaking'; e.body.frequency.value = 160; e.body.gain.value = 6; e.body.Q.value = 1;
+    e.pre = a.createGain(); e.pre.gain.value = 0.8;
+    e.f = a.createBiquadFilter(); e.f.type = 'lowpass'; e.f.frequency.value = e.E.lp[0]; e.f.Q.value = 0.7;
+    e.body = a.createBiquadFilter(); e.body.type = 'peaking'; e.body.frequency.value = e.E.body; e.body.gain.value = 5; e.body.Q.value = 0.9;
+    e.hp = a.createBiquadFilter(); e.hp.type = 'highpass'; e.hp.frequency.value = 45;
+    e.ib = a.createBiquadFilter(); e.ib.type = 'bandpass'; e.ib.frequency.value = 1500; e.ib.Q.value = 1.2;
+    e.ig = a.createGain(); e.ig.gain.value = 0;
     e.cut = a.createGain(); e.cut.gain.value = 1;
     e.g = a.createGain(); e.g.gain.value = 0;
-    e.mix.connect(e.am); e.am.connect(e.shp); e.shp.connect(e.f); e.f.connect(e.body); e.body.connect(e.cut); e.cut.connect(e.g); e.g.connect(this.sfxG);
-    // silbido del turbo
+    e.src.connect(e.pre); e.pre.connect(e.shp); e.shp.connect(e.f); e.f.connect(e.body); e.body.connect(e.hp); e.hp.connect(e.cut);
+    e.src2.connect(e.ib); e.ib.connect(e.ig); e.ig.connect(e.cut);
+    e.cut.connect(e.g); e.g.connect(this.sfxG);
+    // silbido de turbo / sistema híbrido
     e.tb = a.createOscillator(); e.tb.type = 'sine'; e.tg = a.createGain(); e.tg.gain.value = 0; e.tb.connect(e.tg); e.tg.connect(this.sfxG);
     const mkN = (type, fq, q) => {
       const s = a.createBufferSource(); s.buffer = this.nb; s.loop = true;
@@ -130,34 +162,37 @@ const AU = {
       const g = a.createGain(); g.gain.value = 0; s.connect(f); f.connect(g); g.connect(this.sfxG); s.start(); return [s, g, f];
     };
     [e.ns, e.ng, e.nf] = mkN('bandpass', 1900, 7);    // derrape de neumáticos
-    [e.ws, e.wg] = mkN('lowpass', 700, 0.5);          // viento
+    [e.ws, e.wg] = mkN('lowpass', 420, 0.5);          // viento (suave)
     [e.rs, e.rg] = mkN('lowpass', 180, 1);            // traqueteo fuera de pista
-    for (const x of e.oscs) x.o.start(); e.lfo.start(); e.tb.start();
+    e.src.start(); e.src2.start(); e.tb.start();
     this.eng = e; this.gear = 0; this.lastLoad = 0;
   },
   engineSet(rpm, load, skid, wind, rough, gear) {
     const e = this.eng; if (!e) return;
-    const t = this.ac.currentTime, f = 32 + rpm * 118;
-    for (const x of e.oscs) x.o.frequency.setTargetAtTime(f * x.mul, t, 0.03);
-    e.lfo.frequency.setTargetAtTime(f * 0.5, t, 0.03);
-    e.f.frequency.setTargetAtTime(320 + rpm * (900 + load * 1600), t, 0.05);
-    e.g.gain.setTargetAtTime(0.1 + load * 0.07 + rpm * 0.04, t, 0.06);
-    e.tb.frequency.setTargetAtTime(1800 + rpm * 2600, t, 0.08);
-    e.tg.gain.setTargetAtTime(load * rpm * 0.012, t, 0.1);
+    const t = this.ac.currentTime, E = e.E, R = E.rpm[0] + clamp(rpm, 0, 1.05) * (E.rpm[1] - E.rpm[0]), rate = R / e.R0;
+    e.src.playbackRate.setTargetAtTime(rate, t, 0.03);
+    e.src2.playbackRate.setTargetAtTime(rate * 1.004, t, 0.03);
+    e.f.frequency.setTargetAtTime(E.lp[0] + (E.lp[1] - E.lp[0]) * (0.25 + 0.75 * load) * Math.min(1, 0.3 + rpm), t, 0.05);
+    e.ib.frequency.setTargetAtTime(900 + rpm * 2400, t, 0.05);
+    e.ig.gain.setTargetAtTime(load * rpm * 0.35, t, 0.06);
+    e.pre.gain.setTargetAtTime(0.5 + load * 0.9, t, 0.05);
+    e.g.gain.setTargetAtTime(E.gain * (0.35 + load * 0.4 + rpm * 0.25), t, 0.06);
+    e.tb.frequency.setTargetAtTime(E.whine ? 2200 + rpm * 4200 : 1800 + rpm * 2600, t, 0.08);
+    e.tg.gain.setTargetAtTime(load * rpm * 0.01 * (0.4 + E.whine), t, 0.1);
     e.nf.frequency.setTargetAtTime(1700 + Math.random() * 500, t, 0.05);
     e.ng.gain.setTargetAtTime(skid * 0.13, t, 0.06);
-    e.wg.gain.setTargetAtTime(wind * 0.18, t, 0.15);
+    e.wg.gain.setTargetAtTime(wind * 0.06, t, 0.2);
     e.rg.gain.setTargetAtTime((rough || 0) * 0.5, t, 0.05);
     if (gear !== undefined && gear > this.gear) this.shift();
     if (gear !== undefined) this.gear = gear;
-    if (this.lastLoad > 0.8 && load < 0.5 && rpm > 0.6 && Math.random() < 0.7) this.pop();
+    if (this.lastLoad > 0.8 && load < 0.5 && rpm > 0.6 && Math.random() < 0.7 && E.cyl > 1) this.pop();
     this.lastLoad = load;
   },
   engineOff() {
     const e = this.eng; if (!e) return; this.eng = null;
     const t = this.ac.currentTime;
     for (const g of [e.g, e.ng, e.wg, e.rg, e.tg]) g.gain.setTargetAtTime(0, t, 0.06);
-    setTimeout(() => { try { for (const x of e.oscs) x.o.stop(); e.lfo.stop(); e.tb.stop(); e.ns.stop(); e.ws.stop(); e.rs.stop(); } catch (x) {} }, 500);
+    setTimeout(() => { try { e.src.stop(); e.src2.stop(); e.tb.stop(); e.ns.stop(); e.ws.stop(); e.rs.stop(); } catch (x) {} }, 500);
   },
   playSong(i) {
     this.want = i;

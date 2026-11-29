@@ -42,8 +42,110 @@ function mergeParts(parts) {
   return g;
 }
 const carGeoCache = {};
+// caja estrechada: de x0 a x1, ancho w0→w1, alto [yb0,yt0]→[yb1,yt1]
+function tbox(x0, x1, w0, w1, yb0, yt0, yb1, yt1, seg) {
+  const g = new THREE.BoxGeometry(1, 1, 1, seg || 1, 1, seg || 1), p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const t = p.getX(i) + 0.5, top = p.getY(i) > 0, z = p.getZ(i);
+    p.setXYZ(i, lerp(x0, x1, t), top ? lerp(yt0, yt1, t) : lerp(yb0, yb1, t), z * lerp(w0, w1, t));
+  }
+  g.computeVertexNormals(); return g;
+}
+function wheelSet(out, rx, fx, rF, rR, wF, wR, z, rimMat) {
+  out.wheel = { rx, fx, r: rF, rR, z, rimDark: rimMat };
+  out.tire = new THREE.CylinderGeometry(rF, rF, wF, 24).rotateX(Math.PI / 2);
+  out.tireR = new THREE.CylinderGeometry(rR, rR, wR, 24).rotateX(Math.PI / 2);
+  const rim = [{ g: new THREE.CylinderGeometry(rF * 0.62, rF * 0.62, 0.04, 20).rotateX(Math.PI / 2), m: new THREE.Matrix4().makeTranslation(0, 0, wF / 2 - 0.01) }];
+  for (let k = 0; k < 6; k++) rim.push({ g: new THREE.BoxGeometry(0.03, rF * 1.15, 0.03), m: new THREE.Matrix4().makeRotationZ(k * Math.PI / 3).setPosition(0, 0, wF / 2) });
+  out.rim = mergeParts(rim);
+  out.rimR = out.rim;
+}
+function carGeometryF1(m) {
+  const parts = { paint: [], paint2: [], black: [], carbon: [], chrome: [], light: [], helmet: [], visor: [] };
+  const add = (k, g, mm) => parts[k].push({ g, m: mm || new THREE.Matrix4() });
+  const M = (x, y, z, ry, rz, rx) => new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx || 0, ry || 0, rz || 0)), new THREE.Vector3(1, 1, 1));
+  const rx = -1.75, fx = 1.85;
+  // morro y monocasco
+  add('paint', tbox(1.25, 2.8, 0.42, 0.16, 0.2, 0.62, 0.14, 0.3, 2));
+  add('paint', tbox(-0.45, 1.25, 0.8, 0.42, 0.12, 0.66, 0.2, 0.62, 2));
+  // pontones laterales
+  for (const sd of [-1, 1]) {
+    add('paint', tbox(-1.15, 0.55, 0.3, 0.46, 0.12, 0.46, 0.12, 0.56, 2), M(0, 0, sd * 0.52));
+    add('black', tbox(0.53, 0.56, 0.44, 0.44, 0.16, 0.52, 0.16, 0.52), M(0, 0, sd * 0.52));   // toma de aire
+    add('paint2', tbox(-0.9, 0.45, 0.02, 0.02, 0.44, 0.48, 0.52, 0.56), M(0, 0, sd * 0.76));
+  }
+  // cubierta del motor y toma de aire sobre el piloto
+  add('paint', tbox(-1.9, -0.45, 0.28, 0.8, 0.12, 0.5, 0.12, 0.92, 2));
+  add('paint2', tbox(-1.2, -0.3, 0.06, 0.2, 0.86, 0.92, 0.88, 1.02));
+  add('black', tbox(-0.32, -0.3, 0.18, 0.18, 0.82, 1.0, 0.82, 1.0));
+  // fondo plano
+  add('carbon', tbox(-1.75, 1.1, 1.5, 1.2, 0.05, 0.1, 0.05, 0.1));
+  // alerón delantero: planos, placas y franja
+  add('carbon', tbox(2.55, 2.98, 2.0, 2.0, 0.08, 0.12, 0.08, 0.12));
+  add('paint2', tbox(2.5, 2.7, 1.9, 1.9, 0.15, 0.18, 0.15, 0.2));
+  for (const sd of [-1, 1]) add('paint', new THREE.BoxGeometry(0.5, 0.24, 0.03), M(2.72, 0.18, sd * 1.0));
+  // alerón trasero con DRS
+  add('carbon', tbox(-2.28, -1.98, 1.04, 1.04, 0.78, 0.84, 0.82, 0.88));
+  add('paint2', tbox(-2.0, -1.84, 1.04, 1.04, 0.9, 0.94, 0.95, 1.0));
+  for (const sd of [-1, 1]) add('paint', new THREE.BoxGeometry(0.62, 0.5, 0.03), M(-2.05, 0.74, sd * 0.53));
+  add('carbon', new THREE.BoxGeometry(0.1, 0.4, 0.05), M(-1.95, 0.6, 0));
+  add('carbon', tbox(-2.25, -1.6, 0.9, 1.2, 0.08, 0.26, 0.05, 0.12));   // difusor
+  add('light', new THREE.BoxGeometry(0.04, 0.1, 0.06), M(-2.0, 0.42, 0));
+  // halo
+  const halo = new THREE.TorusGeometry(0.34, 0.035, 8, 24, Math.PI).rotateX(Math.PI / 2).rotateY(Math.PI / 2);
+  add('black', halo, M(0.2, 0.86, 0, 0, 0, 0));
+  add('black', new THREE.CylinderGeometry(0.03, 0.035, 0.3, 8), M(0.56, 0.74, 0, 0, -0.5));
+  // piloto: casco con visera
+  add('helmet', new THREE.SphereGeometry(0.15, 18, 14), M(-0.05, 0.8, 0));
+  add('visor', new THREE.SphereGeometry(0.152, 18, 8, -0.9, 1.8, 1.25, 0.45), M(-0.05, 0.8, 0, 0));
+  // retrovisores y brazos de suspensión
+  for (const sd of [-1, 1]) {
+    add('black', new THREE.BoxGeometry(0.1, 0.06, 0.16), M(0.55, 0.72, sd * 0.45));
+    for (const [x, y] of [[fx, 0.42], [fx, 0.3]]) { const L0 = 0.62; add('black', new THREE.CylinderGeometry(0.018, 0.018, L0, 6).rotateX(Math.PI / 2), M(x - 0.08, y, sd * 0.48, 0.12 * sd)); }
+    for (const [x, y] of [[rx, 0.42], [rx, 0.3]]) add('black', new THREE.CylinderGeometry(0.018, 0.018, 0.5, 6).rotateX(Math.PI / 2), M(x + 0.05, y, sd * 0.55));
+  }
+  const out = {}; for (const k in parts) if (parts[k].length) out[k] = mergeParts(parts[k]);
+  wheelSet(out, rx, fx, 0.36, 0.37, 0.3, 0.4, 0.8, true);
+  return out;
+}
+function carGeometryKart(m) {
+  const parts = { paint: [], paint2: [], black: [], chrome: [], helmet: [], visor: [], light: [], plate: [] };
+  const add = (k, g, mm) => parts[k].push({ g, m: mm || new THREE.Matrix4() });
+  const M = (x, y, z, ry, rz, rx) => new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx || 0, ry || 0, rz || 0)), new THREE.Vector3(1, 1, 1));
+  const rx = -0.5, fx = 0.55;
+  // chasis tubular
+  for (const sd of [-1, 1]) add('chrome', new THREE.CylinderGeometry(0.016, 0.016, 1.35, 6).rotateZ(Math.PI / 2), M(0.02, 0.09, sd * 0.3));
+  add('chrome', new THREE.CylinderGeometry(0.016, 0.016, 1.1, 6).rotateX(Math.PI / 2), M(rx, 0.1, 0));
+  add('chrome', new THREE.CylinderGeometry(0.016, 0.016, 1.0, 6).rotateX(Math.PI / 2), M(fx, 0.12, 0));
+  add('black', tbox(-0.4, 0.5, 0.55, 0.45, 0.05, 0.08, 0.05, 0.08));     // bandeja
+  // carenado delantero, pontones y parachoques trasero
+  add('paint', tbox(0.62, 0.98, 1.05, 0.95, 0.06, 0.2, 0.06, 0.14, 2));
+  add('paint2', tbox(0.32, 0.6, 0.42, 0.3, 0.12, 0.34, 0.1, 0.22));
+  add('plate', new THREE.PlaneGeometry(0.22, 0.16).rotateY(Math.PI / 2).rotateZ(-0.6), M(0.5, 0.3, 0));
+  for (const sd of [-1, 1]) add('paint', tbox(-0.32, 0.36, 0.14, 0.14, 0.06, 0.2, 0.06, 0.2), M(0, 0, sd * 0.6));
+  add('black', tbox(-0.88, -0.66, 1.1, 1.15, 0.06, 0.2, 0.06, 0.2));
+  // motor y escape
+  add('chrome', new THREE.BoxGeometry(0.22, 0.22, 0.16), M(-0.42, 0.26, 0.34));
+  add('black', new THREE.CylinderGeometry(0.035, 0.035, 0.35, 8).rotateZ(Math.PI / 2), M(-0.55, 0.22, 0.46));
+  // asiento, piloto y volante
+  add('black', tbox(-0.42, -0.08, 0.42, 0.4, 0.08, 0.5, 0.08, 0.25));
+  add('paint2', tbox(-0.32, -0.12, 0.38, 0.4, 0.3, 0.72, 0.3, 0.72), M(0, 0, 0, 0, 0.25));   // torso (mono)
+  for (const sd of [-1, 1]) {
+    add('paint2', tbox(-0.1, 0.48, 0.13, 0.11, 0.14, 0.32, 0.1, 0.24), M(0, 0, sd * 0.13));   // piernas
+    add('paint2', new THREE.CylinderGeometry(0.045, 0.045, 0.42, 6).rotateZ(Math.PI / 2 - 0.5), M(0.0, 0.58, sd * 0.2, sd * 0.15));   // brazos
+  }
+  add('black', new THREE.TorusGeometry(0.13, 0.016, 6, 18).rotateY(Math.PI / 2).rotateZ(0.5), M(0.22, 0.5, 0));
+  add('chrome', new THREE.CylinderGeometry(0.014, 0.014, 0.34, 6).rotateZ(-1.05), M(0.32, 0.38, 0));
+  add('helmet', new THREE.SphereGeometry(0.15, 18, 14), M(-0.17, 0.92, 0));
+  add('visor', new THREE.SphereGeometry(0.152, 18, 8, -0.9, 1.8, 1.25, 0.45), M(-0.17, 0.92, 0));
+  const out = {}; for (const k in parts) if (parts[k].length) out[k] = mergeParts(parts[k]);
+  wheelSet(out, rx, fx, 0.135, 0.14, 0.13, 0.2, 0.58, false);
+  return out;
+}
 function carGeometry(m) {
   if (carGeoCache[m]) return carGeoCache[m];
+  if (CARS[m].st.f1) return (carGeoCache[m] = carGeometryF1(m));
+  if (CARS[m].st.kart) return (carGeoCache[m] = carGeometryKart(m));
   const st = CARS[m].st, L = st.len, hL = L / 2, Wd = st.wid, nose = st.nose, roof = st.roof;
   const rx = -hL + 1.08, fx = hL - 1.2, wr = 0.37, bs = st.angular ? 0.06 : 0.1, xr = -hL - bs, xf = hL + bs;
   const parts = { paint: [], glass: [], black: [], carbon: [], chrome: [], head: [], plate: [], light: [] };
@@ -118,20 +220,23 @@ function buildCar(m, color, opts) {
   baseMats();
   const G = carGeometry(m), car = new THREE.Group(), body = new THREE.Group(); car.add(body);
   const lightMat = new THREE.MeshStandardMaterial({ color: '#5a0006', emissive: '#ff1010', emissiveIntensity: 1.2, roughness: 0.3 });
-  const mats = { paint: paintMat(color), glass: MAT.glass, black: MAT.black, carbon: MAT.carbon, chrome: MAT.chrome, head: MAT.head, plate: MAT.plate, light: lightMat };
-  for (const k in mats) if (G[k]) { const me = new THREE.Mesh(G[k], mats[k]); me.castShadow = k !== 'light' && k !== 'plate' && k !== 'head'; me.receiveShadow = k === 'paint'; body.add(me); }
-  const wheels = [], dark = CARS[m].st.angular;
+  const lv = CARS[m].livery, c2 = lv ? lv[1] : '#ffffff';
+  const mats = { paint: paintMat(color), paint2: paintMat(c2), helmet: paintMat(lv ? (color === lv[0] ? lv[1] : color) : color), visor: MAT.glass, glass: MAT.glass, black: MAT.black, carbon: MAT.carbon, chrome: MAT.chrome, head: MAT.head, plate: MAT.plate, light: lightMat };
+  for (const k in mats) if (G[k]) { const me = new THREE.Mesh(G[k], mats[k]); me.castShadow = k !== 'light' && k !== 'plate' && k !== 'head' && k !== 'visor'; me.receiveShadow = k === 'paint'; body.add(me); }
+  const wheels = [], dark = CARS[m].st.angular || G.wheel.rimDark;
   for (const [x, front] of [[G.wheel.rx, false], [G.wheel.fx, true]]) for (const sd of [-1, 1]) {
-    const pivot = new THREE.Group(); pivot.position.set(x, G.wheel.r, sd * G.wheel.z);
+    const pivot = new THREE.Group(); pivot.position.set(x, front ? G.wheel.r : (G.wheel.rR || G.wheel.r), sd * G.wheel.z);
     const spin = new THREE.Group(); pivot.add(spin);
-    const t = new THREE.Mesh(G.tire, MAT.rubber); t.castShadow = true; spin.add(t);
+    const t = new THREE.Mesh(!front && G.tireR ? G.tireR : G.tire, MAT.rubber); t.castShadow = true; spin.add(t);
     const rm = new THREE.Mesh(G.rim, dark ? MAT.rimDark : MAT.rim); if (sd < 0) rm.rotation.y = Math.PI; spin.add(rm);
-    const cal = new THREE.Mesh(G.caliper, MAT.caliper); if (sd < 0) cal.rotation.y = Math.PI; pivot.add(cal);
+    if (G.caliper) { const cal = new THREE.Mesh(G.caliper, MAT.caliper); if (sd < 0) cal.rotation.y = Math.PI; pivot.add(cal); }
     car.add(pivot); wheels.push({ pivot, spin, front });
   }
   const blob = new THREE.Mesh(new THREE.PlaneGeometry(CARS[m].st.len + 0.9, CARS[m].st.wid + 0.8).rotateX(-Math.PI / 2), MAT.blob);
   blob.position.y = 0.04; blob.renderOrder = 1; car.add(blob);
-  car.userData = { body, wheels, lightMat, m };
+  car.userData = { body, wheels, lightMat, m, wr: G.wheel.r };
   return car;
 }
 function setBrake(car, on, night) { car.userData.lightMat.emissiveIntensity = on ? 5 : (night ? 2 : 1.2); }
+
+function carColor(m) { const c = CARS[m]; return save.colors[m] != null ? PAINT[save.colors[m]] : (c.livery ? c.livery[0] : PAINT[c.paint]); }

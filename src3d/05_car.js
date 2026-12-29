@@ -42,6 +42,38 @@ function mergeParts(parts) {
   return g;
 }
 const carGeoCache = {};
+function sculptCar(g, S) {
+  const p = g.attributes.position, sm = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+  for (let i = 0; i < p.count; i++) {
+    let x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const u = x / S.hL, zn = Math.abs(z) / S.W;
+    const plan = 1 - 0.13 * Math.pow(Math.abs(u), S.ang ? 6 : 3.2) * (u > 0 ? 1.25 : 0.85);   // morro y cola más estrechos
+    const tumble = 1 - (S.ang ? 0.1 : 0.16) * sm(0.5, S.roof, y);                              // laterales que se recogen hacia arriba
+    const flare = 1 + 0.055 * sm(0.25, 0.45, y) * (1 - sm(0.62, 0.8, y)) * (Math.exp(-Math.pow((x - S.fx) / 0.55, 2)) + Math.exp(-Math.pow((x - S.rx) / 0.6, 2)) * 1.25);
+    z *= plan * tumble * flare;
+    if (y > 0.5) y -= (S.ang ? 0.03 : 0.06) * zn * zn * sm(0.5, 0.75, y);                       // capó y techo abombados
+    p.setXYZ(i, x, y, z);
+  }
+  p.needsUpdate = true; g.computeVertexNormals();
+}
+function smoothGeo(g, ang) {   // normales suavizadas con ángulo de corte: curvas suaves sin manchas en las aristas
+  const src = g.index ? g.toNonIndexed() : g.clone(), p = src.attributes.position, n = p.count, ct = Math.cos((ang || 48) * Math.PI / 180);
+  const fn = new Float32Array(n * 3), key = new Array(n), groups = new Map(), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  for (let f = 0; f < n; f += 3) {
+    a.fromBufferAttribute(p, f); b.fromBufferAttribute(p, f + 1); c.fromBufferAttribute(p, f + 2);
+    const nn = new THREE.Vector3().subVectors(c, b).cross(new THREE.Vector3().subVectors(a, b)); const ar = nn.length(); if (ar > 0) nn.multiplyScalar(1 / ar);
+    for (let k = 0; k < 3; k++) { fn.set([nn.x * ar, nn.y * ar, nn.z * ar], (f + k) * 3); }
+  }
+  for (let i = 0; i < n; i++) { const k = Math.round(p.getX(i) * 500) + '_' + Math.round(p.getY(i) * 500) + '_' + Math.round(p.getZ(i) * 500); key[i] = k; (groups.get(k) || groups.set(k, []).get(k)).push(i); }
+  const out = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const ni = new THREE.Vector3(fn[i * 3], fn[i * 3 + 1], fn[i * 3 + 2]).normalize(); let sx = 0, sy = 0, sz = 0;
+    for (const j of groups.get(key[i])) { const nj = new THREE.Vector3(fn[j * 3], fn[j * 3 + 1], fn[j * 3 + 2]); const l = nj.length(); if (l === 0) continue; if (nj.x * ni.x + nj.y * ni.y + nj.z * ni.z >= ct * l) { sx += nj.x; sy += nj.y; sz += nj.z; } }
+    const l = Math.hypot(sx, sy, sz) || 1; out[i * 3] = sx / l; out[i * 3 + 1] = sy / l; out[i * 3 + 2] = sz / l;
+  }
+  src.setAttribute('normal', new THREE.BufferAttribute(out, 3)); return src;
+}
+
 // caja estrechada: de x0 a x1, ancho w0→w1, alto [yb0,yt0]→[yb1,yt1]
 function tbox(x0, x1, w0, w1, yb0, yt0, yb1, yt1, seg) {
   const g = new THREE.BoxGeometry(1, 1, 1, seg || 1, 1, seg || 1), p = g.attributes.position;
@@ -161,7 +193,7 @@ function carGeometry(m) {
   else { s.quadraticCurveTo(hL + 0.04, 0.26, hL, nose - 0.04); s.quadraticCurveTo(hL - 0.02, nose + 0.06, hL - 0.25, nose + 0.08); s.quadraticCurveTo(hL - 1.0, nose + 0.24, 0.72, 0.78); s.quadraticCurveTo(0.0, 0.86, -0.6, 0.86); s.quadraticCurveTo(-hL + 0.4, 0.85, -hL + 0.04, 0.77); s.quadraticCurveTo(-hL - 0.06, 0.64, -hL - 0.02, 0.46); }
   s.lineTo(-hL + 0.03, 0.3); s.lineTo(-hL + 0.12, 0.22);
   const depth = Wd - 0.26;
-  const body = new THREE.ExtrudeGeometry(s, { depth, bevelEnabled: true, bevelThickness: 0.13, bevelSize: bs, bevelSegments: q ? 2 : 5, curveSegments: 14 });
+  const body = new THREE.ExtrudeGeometry(s, { depth, steps: 10, bevelEnabled: true, bevelThickness: 0.13, bevelSize: bs, bevelSegments: q ? 2 : 5, curveSegments: 22 });
   body.translate(0, 0, -depth / 2);
   add('paint', body);
   // habitáculo (cristal)
@@ -171,7 +203,7 @@ function carGeometry(m) {
   else { c.quadraticCurveTo(0.2, roof + 0.02, -0.15, roof); c.quadraticCurveTo(-0.8, roof - 0.01, -hL + 0.95, 0.82); }
   c.lineTo(-hL + 0.95, 0.74); c.lineTo(0.8, 0.74);
   const cd = Wd * 0.6;
-  const cab = new THREE.ExtrudeGeometry(c, { depth: cd, bevelEnabled: true, bevelThickness: 0.14, bevelSize: 0.1, bevelSegments: 4, curveSegments: 12 });
+  const cab = new THREE.ExtrudeGeometry(c, { depth: cd, steps: 6, bevelEnabled: true, bevelThickness: 0.14, bevelSize: 0.1, bevelSegments: 4, curveSegments: 16 });
   cab.translate(0, 0, -cd / 2); add('glass', cab);
   // techo pintado
   const r = new THREE.Shape(); r.moveTo(0.15, roof + 0.005); r.lineTo(-0.7, roof - 0.02); r.lineTo(-0.7, roof - 0.07); r.lineTo(0.15, roof - 0.05);
@@ -207,6 +239,9 @@ function carGeometry(m) {
   } else add('carbon', new THREE.BoxGeometry(0.2, 0.03, Wd * 0.8), M(xr + 0.1, 0.8, 0, 0, 0.12));
   const out = {};
   for (const k in parts) if (parts[k].length) out[k] = mergeParts(parts[k]);
+  // esculpido: planta curvada, techo abombado, caída lateral y pasos de rueda marcados
+  const sculpt = { hL, W: Wd / 2, rx, fx, roof, ang: !!q };
+  for (const k in out) { sculptCar(out[k], sculpt); if (k === 'paint' || k === 'glass') out[k] = smoothGeo(out[k]); }
   out.wheel = { rx, fx, r: wr, z: Wd / 2 - 0.2 };
   out.tire = new THREE.CylinderGeometry(wr, wr, 0.3, 26).rotateX(Math.PI / 2);
   const rim = [{ g: new THREE.CylinderGeometry(wr * 0.68, wr * 0.68, 0.06, 22).rotateX(Math.PI / 2), m: new THREE.Matrix4().makeTranslation(0, 0, 0.13) }];

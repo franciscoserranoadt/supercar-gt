@@ -112,6 +112,7 @@ function carStep(r, inp, dt) {
   // volante con velocidad de giro limitada
   r.steer += clamp(inp.steer * steerLimit(r) - r.steer, -3.2 * dt, 3.2 * dt);
   // nitro
+  r.thr = inp.throttle;
   const wantBoost = go && inp.nitro && r.nitro > 0.05 && inp.throttle > 0.5 && r.vx > 5;
   if (wantBoost && !r.boost && r.isPlayer) { AU.nitro(); vibrate(40); }
   r.boost = wantBoost; if (r.boost) r.nitro = Math.max(0, r.nitro - dt);
@@ -440,30 +441,78 @@ function updateCamera(dt, r, cine) {
 }
 
 /* ---------- partículas: humo, polvo, chispas y nitro ---------- */
-const FX = { pool: [], tex: null, flames: [] };
+/* ---------- Partículas en la GPU: humo, polvo, agua, chispas y llamas (instanciadas, un dibujo por tipo) ---------- */
+const FX = { MAX: 900, list: [], meshes: {}, flames: [], tex: null };
+function fxMesh(additive) {
+  const g = new THREE.InstancedBufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0], 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2)); g.setIndex([0, 1, 2, 0, 2, 3]);
+  const M = FX.MAX, mk = (n, k) => { const a = new THREE.InstancedBufferAttribute(new Float32Array(M * k), k); a.setUsage(THREE.DynamicDrawUsage); g.setAttribute(n, a); return a; };
+  const at = { pos: mk('iPos', 3), vel: mk('iVel', 3), col: mk('iCol', 4), sz: mk('iSz', 2) };
+  g.instanceCount = 0;
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { tMap: { value: FX.tex }, uLight: { value: new THREE.Color(1, 1, 1) }, uAdd: { value: additive ? 1 : 0 } },
+    vertexShader: `attribute vec3 iPos; attribute vec3 iVel; attribute vec4 iCol; attribute vec2 iSz; varying vec2 vUv; varying vec4 vCol; uniform float uAdd;
+      void main(){ vUv = uv; vCol = iCol; vec4 c = modelViewMatrix * vec4(iPos, 1.0); vec2 o = position.xy * iSz.x;
+        if (uAdd > 0.5 && length(iVel) > 0.5) { vec2 d = (modelViewMatrix * vec4(iVel, 0.0)).xy; float L = length(d); if (L > 1e-3) { d /= L; vec2 n = vec2(-d.y, d.x); o = d * position.y * (iSz.x + L * 0.035) + n * position.x * iSz.x * 0.35; } }
+        else { float cs = cos(iSz.y), sn = sin(iSz.y); o = vec2(o.x * cs - o.y * sn, o.x * sn + o.y * cs); }
+        c.xy += o; gl_Position = projectionMatrix * c; }`,
+    fragmentShader: `uniform sampler2D tMap; uniform vec3 uLight; uniform float uAdd; varying vec2 vUv; varying vec4 vCol;
+      void main(){ if (uAdd > 0.5) { float r = length(vUv - 0.5) * 2.0; float a = smoothstep(1.0, 0.0, r); gl_FragColor = vec4(vCol.rgb * a * vCol.a * 4.0, 1.0); }
+        else { vec4 t = texture2D(tMap, vUv); gl_FragColor = vec4(vCol.rgb * uLight * (0.75 + 0.25 * t.r), t.a * vCol.a); } }`,
+    transparent: true, depthWrite: false, blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending
+  });
+  const m = new THREE.Mesh(g, mat); m.frustumCulled = false; m.renderOrder = 5; scene.add(m);
+  return { m, at, g };
+}
 function fxInit() {
   if (FX.tex) return;
-  FX.tex = new THREE.CanvasTexture((() => { const c = mkCanvas(64, 64), g = c.getContext('2d'); const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,0.9)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, 64, 64); return c; })());
-  for (let i = 0; i < 70; i++) { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: FX.tex, transparent: true, depthWrite: false })); s.visible = false; scene.add(s); FX.pool.push({ s, life: 0, max: 1, vx: 0, vy: 0, vz: 0, grow: 1 }); }
+  // textura de bocanada de humo (varias manchas suaves)
+  FX.tex = new THREE.CanvasTexture((() => { const c = mkCanvas(128, 128), g = c.getContext('2d'); srand(9);
+    for (let i = 0; i < 26; i++) { const x = 64 + (rnd() - 0.5) * 50, y = 64 + (rnd() - 0.5) * 50, r = 14 + rnd() * 26, v = Math.floor(200 + rnd() * 55); const gr = g.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, 'rgba(' + v + ',' + v + ',' + v + ',0.32)'); gr.addColorStop(1, 'rgba(' + v + ',' + v + ',' + v + ',0)'); g.fillStyle = gr; g.fillRect(0, 0, 128, 128); }
+    return c; })());
+  FX.meshes.n = fxMesh(false); FX.meshes.a = fxMesh(true);
   for (let i = 0; i < 4; i++) { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: FX.tex, color: '#7fc8ff', transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })); s.visible = false; scene.add(s); FX.flames.push(s); }
 }
-function emit(x, y, z, color, size, life, vx, vy, vz, additive) {
-  const p = FX.pool.find(q => q.life <= 0); if (!p) return;
-  p.s.visible = true; p.s.position.set(x, y, z); p.s.material.color.set(color); p.s.material.blending = additive ? THREE.AdditiveBlending : THREE.NormalBlending;
-  p.s.scale.set(size, size, 1); p.life = p.max = life; p.vx = vx; p.vy = vy; p.vz = vz; p.size = size;
+// emit: posición, color, tamaño, vida, velocidad y opciones (gravedad, frenado, crecimiento, giro, opacidad, rebote)
+function emit(x, y, z, color, size, life, vx, vy, vz, additive, o) {
+  if (FX.list.length >= FX.MAX) FX.list.shift();
+  const c = new THREE.Color(color); o = o || {};
+  FX.list.push({ x, y, z, vx, vy, vz, r: c.r, g: c.g, b: c.b, size, life, max: life, add: !!additive, grav: o.grav || 0, drag: o.drag == null ? 0.6 : o.drag, grow: o.grow == null ? 2.5 : o.grow,
+    rot: Math.random() * 6.28, spin: o.spin == null ? (Math.random() - 0.5) * 1.5 : o.spin, alpha: o.alpha == null ? 0.55 : o.alpha, bounce: !!o.bounce, floor: o.floor == null ? -1e9 : o.floor, heat: o.heat || 0 });
 }
-function sparks(p, sd) { const rx = -T.tz[p.idx], rz = T.tx[p.idx]; for (let k = 0; k < 14; k++) emit(p.x + rx * sd, p.y + 0.5, p.z + rz * sd, '#ffcc66', 0.25, 0.45, (Math.random() - 0.5) * 8, Math.random() * 4, (Math.random() - 0.5) * 8, true); }
+function sparks(p, sd) {
+  const rx = -T.tz[p.idx], rz = T.tx[p.idx];
+  for (let k = 0; k < 26; k++) emit(p.x + rx * sd, p.y + 0.4, p.z + rz * sd, Math.random() < 0.5 ? '#ffb347' : '#ffe08a', 0.07, 0.5 + Math.random() * 0.5,
+    (Math.random() - 0.5) * 12 + Math.cos(p.yaw) * p.v * 0.4, 1 + Math.random() * 5, (Math.random() - 0.5) * 12 - Math.sin(p.yaw) * p.v * 0.4, true, { grav: 12, drag: 0.4, grow: 0, alpha: 1, bounce: true, floor: p.y + 0.02 });
+  for (let k = 0; k < 6; k++) emit(p.x + rx * sd, p.y + 0.5, p.z + rz * sd, '#9a9a9a', 0.8, 1.2, (Math.random() - 0.5) * 2, 0.8, (Math.random() - 0.5) * 2, false, { grow: 3, alpha: 0.35 });
+}
+function backfire(r) {   // fogonazo del escape al soltar gas
+  const fx = Math.cos(r.yaw), fz = -Math.sin(r.yaw), L = CARS[r.m].st.len / 2 + 0.1;
+  for (let k = 0; k < 7; k++) emit(r.x - fx * L, r.y + 0.35, r.z - fz * L, k < 3 ? '#ff8a2a' : '#ffd26a', 0.18 + Math.random() * 0.12, 0.12 + Math.random() * 0.1, -fx * 6 + (Math.random() - 0.5) * 2, Math.random(), -fz * 6 + (Math.random() - 0.5) * 2, true, { drag: 2, grow: 1.5, alpha: 1 });
+}
 function updateFx(dt) {
-  const p = player;
-  if (p && state === 'race') {
-    const fx = Math.cos(p.yaw), fz = -Math.sin(p.yaw), rx = -fz, rz = fx;
-    const smoke = Math.abs(p.drift) > 0.1 || p.slip > 0.4, dust = Math.abs(p.d) > ROAD_W / 2 + KERB_W && p.v > 6;
-    if ((smoke || dust) && Math.random() < 0.8) for (const sd of [-1, 1]) {
-      const bl = CARS[p.m].st.len * 0.3, bw = CARS[p.m].st.wid * 0.43, x = p.x - fx * bl + rx * sd * bw, z = p.z - fz * bl + rz * sd * bw;
-      emit(x, p.y + 0.3, z, dust ? (theme.grass === '#b49456' ? '#d8c08a' : '#8a7a55') : '#e8e8e8', 1.0, 1.0, -fx * 2 + (Math.random() - 0.5), 0.8 + Math.random(), -fz * 2 + (Math.random() - 0.5));
+  const p = player, cam = camera.position;
+  if (p && state === 'race' && dt > 0) {
+    // humo de neumáticos y polvo para todos los coches cercanos a la cámara
+    for (const r of racers) {
+      if (!r.car || (r.x - cam.x) ** 2 + (r.z - cam.z) ** 2 > 90 * 90) continue;
+      const fx = Math.cos(r.yaw), fz = -Math.sin(r.yaw), rx = -fz, rz = fx;
+      const smoke = Math.abs(r.drift || 0) > 0.1 || (r.slip || 0) > 0.4, dust = Math.abs(r.d) > ROAD_W / 2 + KERB_W && r.v > 5;
+      const rate = (smoke ? 34 : 0) + (dust ? 40 : 0);
+      const n = Math.floor(rate * dt + Math.random());
+      for (let k = 0; k < n; k++) for (const sd of [-1, 1]) {
+        const bl = CARS[r.m].st.len * 0.3, bw = CARS[r.m].st.wid * 0.43, x = r.x - fx * bl + rx * sd * bw, z = r.z - fz * bl + rz * sd * bw;
+        if (dust) emit(x, r.y + 0.2, z, theme.grass === '#b49456' || theme.trees[0] === 'bush' ? '#d8c08a' : '#8a7a55', 0.7, 1.4, -fx * r.v * 0.15 + (Math.random() - 0.5) * 2, 0.6 + Math.random(), -fz * r.v * 0.15 + (Math.random() - 0.5) * 2, false, { grow: 3.5, alpha: 0.5, drag: 1.2 });
+        else emit(x, r.y + 0.25, z, '#e6e6e6', 0.7, 1.8 + Math.random(), -fx * r.v * 0.1 + (Math.random() - 0.5) * 1.5, 0.5 + Math.random() * 0.8, -fz * r.v * 0.1 + (Math.random() - 0.5) * 1.5, false, { grow: 4.5, alpha: 0.42, drag: 0.9 });
+      }
+      // agua levantada por los neumáticos con lluvia
+      if (theme.rain && r.v > 15) { const nn = Math.floor(r.v * 0.9 * dt + Math.random()); for (let k = 0; k < nn; k++) emit(r.x - fx * CARS[r.m].st.len * 0.5 + rx * (Math.random() - 0.5) * 1.6, r.y + 0.35, r.z - fz * CARS[r.m].st.len * 0.5 + rz * (Math.random() - 0.5) * 1.6, '#d8e0e8', 1.2, 0.7, -fx * r.v * 0.25, 0.8 + Math.random(), -fz * r.v * 0.25, false, { grow: 3, alpha: 0.4, drag: 1.5 }); }
+      // nitro: estela de llama azul
+      if (r.boost) { const L = CARS[r.m].st.len / 2 + 0.2; for (const sd of [-0.3, 0.3]) emit(r.x - fx * L + rx * sd, r.y + 0.36, r.z - fz * L + rz * sd, '#5fb8ff', 0.28, 0.14, -fx * 10, 0, -fz * 10, true, { drag: 1, grow: -0.6, alpha: 1 }); }
     }
-    if (theme.rain) for (const r of racers) if (r.v > 20 && Math.random() < 0.6) { const f2x = Math.cos(r.yaw), f2z = -Math.sin(r.yaw); emit(r.x - f2x * 2.6, r.y + 0.4, r.z - f2z * 2.6, '#d8e0e8', 1.6, 0.6, -f2x * 3, 0.6, -f2z * 3); }
-    // llama del nitro
+    // llama del nitro del jugador
+    const fx = Math.cos(p.yaw), fz = -Math.sin(p.yaw), rx = -fz, rz = fx;
     FX.flames.forEach((f, k) => {
       f.visible = p.boost && k < 2;
       if (!f.visible) return;
@@ -471,15 +520,35 @@ function updateFx(dt) {
       f.position.set(p.x - fx * (L + 0.5) + rx * sd, p.y + 0.36, p.z - fz * (L + 0.5) + rz * sd);
       const s = 0.7 + Math.random() * 0.5; f.scale.set(s, s, 1);
     });
+    // petardeo al soltar el acelerador a altas vueltas
+    if (p.lastThr > 0.8 && (p.thr || 0) < 0.3 && p.v > 25 && Math.random() < 0.6 && p.P.gears > 1) backfire(p);
+    p.lastThr = p.thr || 0;
   }
-  for (const q of FX.pool) {
-    if (q.life <= 0) continue;
-    q.life -= dt; if (q.life <= 0) { q.s.visible = false; continue; }
-    q.s.position.x += q.vx * dt; q.s.position.y += q.vy * dt; q.s.position.z += q.vz * dt;
-    const t = 1 - q.life / q.max, s = q.size * (1 + t * 2.5); q.s.scale.set(s, s, 1); q.s.material.opacity = (1 - t) * 0.55;
+  // simulación de las partículas
+  const L = FX.list;
+  for (let i = L.length - 1; i >= 0; i--) {
+    const q = L[i]; q.life -= dt; if (q.life <= 0) { L.splice(i, 1); continue; }
+    const dr = Math.exp(-q.drag * dt); q.vx *= dr; q.vz *= dr; q.vy = q.vy * dr - q.grav * dt;
+    q.x += q.vx * dt; q.y += q.vy * dt; q.z += q.vz * dt; q.rot += q.spin * dt;
+    if (q.y < q.floor) { q.y = q.floor; if (q.bounce) { q.vy = -q.vy * 0.35; q.vx *= 0.6; q.vz *= 0.6; } else q.vy = 0; }
+  }
+  // subir los datos a la GPU
+  const night = theme.night, li = night ? 0.35 : theme.rain ? 0.75 : 1;
+  for (const key of ['n', 'a']) {
+    const M = FX.meshes[key]; if (!M) continue; M.m.material.uniforms.uLight.value.setRGB(li, li, li * (night ? 1.1 : 1));
+    const at = M.at, P = at.pos.array, V = at.vel.array, C = at.col.array, S = at.sz.array; let n = 0;
+    for (const q of L) {
+      if (q.add !== (key === 'a')) continue;
+      const t = 1 - q.life / q.max, j = n;
+      P[j * 3] = q.x; P[j * 3 + 1] = q.y; P[j * 3 + 2] = q.z; V[j * 3] = q.vx; V[j * 3 + 1] = q.vy; V[j * 3 + 2] = q.vz;
+      const fade = q.add ? (1 - t) : Math.min(1, t * 8) * (1 - t);
+      C[j * 4] = q.r; C[j * 4 + 1] = q.g; C[j * 4 + 2] = q.b; C[j * 4 + 3] = q.alpha * fade;
+      S[j * 2] = Math.max(0.02, q.size * (1 + t * q.grow)); S[j * 2 + 1] = q.rot; n++;
+    }
+    M.g.instanceCount = n;
+    for (const k of ["pos", "vel", "col", "sz"]) at[k].needsUpdate = true;
   }
 }
-
 /* ---------- fantasma de la contrarreloj ---------- */
 function setupGhost(ti) {
   ghostRec = { f: [], t0: 0 };

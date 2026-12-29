@@ -406,7 +406,7 @@ function frame(now) {
       updateGuide();
       updateWorldFx(dt, player.car.position);
       updateFx(paused ? 0 : dt);
-      renderer.render(scene, camera);
+      renderFrame();
       if (state === 'race') { drawHUD(); if (paused) drawPause(); }
       if (!paused && raceT > 3 && !window.__noq) {
         frameAvg = lerp(frameAvg, dt * 1000, 0.03); qT += dt;
@@ -416,7 +416,7 @@ function frame(now) {
     else {
       if (state === 'results') { updateRace(dt); for (const r of racers) poseCar(r, dt); updateCamera(dt, player, true); updateWorldFx(dt, player.car.position); updateFx(dt); }
       else updateDemo(dt);
-      renderer.render(scene, camera);
+      renderFrame();
       if (state === 'title') drawTitle(); else if (state === 'tracks') drawTracks(); else if (state === 'champ') drawChamp(); else if (state === 'classes') drawClasses();
       else if (state === 'settings') drawSettings(); else if (state === 'results') drawResults();
     }
@@ -432,4 +432,4 @@ function boot() {
   requestAnimationFrame(t => { lastT = t; frame(t); });
 }
 boot();
-if (/[?&]debug/.test(location.search) || !window.Android) window.__g = { AU, TRACKS, CARS, CLASSES, get track() { return track; }, get scene() { return scene; }, trackCheck, buildTracks, aiInputs, physicsStep, updateRace, input, sampleAt, headingOf, get mode() { return mode; }, startRace, setState, doAction, save, T, get player() { return player; }, get state() { return state; }, get racers() { return racers; }, get raceT() { return raceT; }, set raceT(v) { raceT = v; }, get fps() { return frameAvg; }, standings };
+if (/[?&]debug/.test(location.search) || !window.Android) window.__g = { FX, updateFx, AU, TRACKS, CARS, CLASSES, get track() { return track; }, get scene() { return scene; }, trackCheck, buildTracks, aiInputs, physicsStep, updateRace, input, sampleAt, headingOf, get mode() { return mode; }, startRace, setState, doAction, save, T, get player() { return player; }, get state() { return state; }, get racers() { return racers; }, get raceT() { return raceT; }, set raceT(v) { raceT = v; }, get fps() { return frameAvg; }, standings };

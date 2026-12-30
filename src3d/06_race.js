@@ -419,6 +419,9 @@ function updateCamera(dt, r, cine) {
   const cls = r.P === CLASSES.kart.P ? 'kart' : r.P === CLASSES.f1.P ? 'f1' : 'gt';
   if (cls === 'kart') { if (modeC === 2) { back = 0.12; up = 1.12; ahead = 20; lookUp = 0.8; } else { back = modeC ? 5.2 : 3.3 + v * 0.02; up = modeC ? 2.2 : 1.15; ahead = 3; lookUp = 0.55; } }
   else if (cls === 'f1') { if (modeC === 2) { back = 0.25; up = 1.12; ahead = 30; lookUp = 0.9; } else { back += 0.3; up -= 0.2; lookUp = 0.75; } }
+  const mh = CARS[r.m] && CARS[r.m].st.h;
+  if (mh && modeC !== 2) { up = Math.max(up, mh * 1.3 + 0.35); back = Math.max(back, CARS[r.m].st.len * 1.15 + 1.2); lookUp = Math.max(lookUp, mh * 0.55); }
+  if (mh && modeC === 2) { up = Math.max(up, mh * 1.02); }
   camH = camInit ? damp(camH, r.y, 6, dt) : r.y;
   _v.set(r.x - cfx * back, camH + up, r.z - cfz * back);
   if (modeC === 2) camPos.copy(_v).setY(r.y + up);

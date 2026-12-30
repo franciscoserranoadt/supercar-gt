@@ -174,8 +174,44 @@ function carGeometryKart(m) {
   wheelSet(out, rx, fx, 0.135, 0.14, 0.13, 0.2, 0.58, false);
   return out;
 }
+/* modelos de Kenney: se decodifican del bloque compacto de 05a_models.js */
+let kenneyMat = null;
+function kenneyMaterial() {
+  if (kenneyMat) return kenneyMat;
+  const img = new Image(); img.src = KENNEY_TEX;
+  const t = new THREE.Texture(img); img.onload = () => { t.needsUpdate = true; };
+  t.flipY = false; t.colorSpace = THREE.SRGBColorSpace; t.magFilter = THREE.NearestFilter; t.minFilter = THREE.NearestFilter; t.generateMipmaps = false;
+  return (kenneyMat = new THREE.MeshStandardMaterial({ map: t, roughness: 0.55, metalness: 0.05 }));
+}
+function carGeometryKenney(m) {
+  const c = CARS[m], K = KENNEY[c.model], P = CLASSES[c.cls].P;
+  const bin = Uint8Array.from(atob(K.data), ch => ch.charCodeAt(0)), dv = new DataView(bin.buffer); let o = 0;
+  const xs = K.wheels.map(w => w.c[0]), tw = { gt: 2.0, f1: 2.0, kart: 1.4 }[c.cls];
+  const k = Math.min(P.L / (Math.max(...xs) - Math.min(...xs)), tw / (K.bb[3] - K.bb[2])), S = K.S * k / 32767;
+  const readGeo = (nIdx) => {
+    const n = dv.getUint32(o, true); o += 4;
+    const pos = new Float32Array(n * 3); for (let i = 0; i < n * 3; i++) { pos[i] = dv.getInt16(o, true) * S; o += 2; }
+    const nor = new Float32Array(n * 3); for (let i = 0; i < n * 3; i++) { nor[i] = dv.getInt8(o) / 127; o += 1; }
+    if ((n * 3) % 2) o += 1;
+    const uv = new Float32Array(n * 2); for (let i = 0; i < n * 2; i++) { uv[i] = dv.getUint16(o, true) / 65535; o += 2; }
+    const pa = new THREE.BufferAttribute(pos, 3), na = new THREE.BufferAttribute(nor, 3), ua = new THREE.BufferAttribute(uv, 2), out = [];
+    for (let q = 0; q < nIdx; q++) {
+      const ni = dv.getUint32(o, true); o += 4; const idx = new Uint16Array(ni); for (let i = 0; i < ni; i++) { idx[i] = dv.getUint16(o, true); o += 2; }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', pa); g.setAttribute('normal', na); g.setAttribute('uv', ua); g.setIndex(new THREE.BufferAttribute(idx, 1)); out.push(g);
+    }
+    return out;
+  };
+  const [kpaint, kmap] = readGeo(2), kwheels = [];
+  for (const w of K.wheels) {
+    const [g] = readGeo(1), cx = w.c[0] * k, cy = w.c[1] * k, cz = w.c[2] * k;
+    kwheels.push({ c: [cx, cy, cz], front: w.f, geo: g });
+  }
+  const bb = K.bb; c.st.len = (bb[1] - bb[0]) * k; c.st.wid = (bb[3] - bb[2]) * k; c.st.h = bb[4] * k;
+  return { kpaint, kmap, kwheels, wheel: { r: K.wheels[0].c[1] * k, rx: Math.min(...xs) * k, fx: Math.max(...xs) * k, z: Math.abs(K.wheels[0].c[2]) * k } };
+}
 function carGeometry(m) {
   if (carGeoCache[m]) return carGeoCache[m];
+  if (CARS[m].model && typeof KENNEY !== 'undefined' && KENNEY[CARS[m].model]) return (carGeoCache[m] = carGeometryKenney(m));
   if (CARS[m].st.f1) return (carGeoCache[m] = carGeometryF1(m));
   if (CARS[m].st.kart) return (carGeoCache[m] = carGeometryKart(m));
   const st = CARS[m].st, L = st.len, hL = L / 2, Wd = st.wid, nose = st.nose, roof = st.roof;
@@ -259,7 +295,16 @@ function buildCar(m, color, opts) {
   const mats = { paint: paintMat(color), paint2: paintMat(c2), helmet: paintMat(lv ? (color === lv[0] ? lv[1] : color) : color), visor: MAT.glass, glass: MAT.glass, black: MAT.black, carbon: MAT.carbon, chrome: MAT.chrome, head: MAT.head, plate: MAT.plate, light: lightMat };
   for (const k in mats) if (G[k]) { const me = new THREE.Mesh(G[k], mats[k]); me.castShadow = k !== 'light' && k !== 'plate' && k !== 'head' && k !== 'visor'; me.receiveShadow = k === 'paint'; body.add(me); }
   const wheels = [], dark = CARS[m].st.angular || G.wheel.rimDark;
-  for (const [x, front] of [[G.wheel.rx, false], [G.wheel.fx, true]]) for (const sd of [-1, 1]) {
+  if (G.kwheels) {
+    const km = kenneyMaterial();
+    for (const [g, mt] of [[G.kpaint, mats.paint], [G.kmap, km]]) { const me = new THREE.Mesh(g, mt); me.castShadow = true; me.receiveShadow = true; body.add(me); }
+    for (const w of G.kwheels) {
+      const pivot = new THREE.Group(); pivot.position.set(w.c[0], w.c[1], w.c[2]);
+      const spin = new THREE.Group(); pivot.add(spin); const me = new THREE.Mesh(w.geo, km); me.castShadow = true; spin.add(me);
+      car.add(pivot); wheels.push({ pivot, spin, front: w.front });
+    }
+  }
+  else for (const [x, front] of [[G.wheel.rx, false], [G.wheel.fx, true]]) for (const sd of [-1, 1]) {
     const pivot = new THREE.Group(); pivot.position.set(x, front ? G.wheel.r : (G.wheel.rR || G.wheel.r), sd * G.wheel.z);
     const spin = new THREE.Group(); pivot.add(spin);
     const t = new THREE.Mesh(!front && G.tireR ? G.tireR : G.tire, MAT.rubber); t.castShadow = true; spin.add(t);

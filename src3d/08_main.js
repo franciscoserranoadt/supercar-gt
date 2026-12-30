@@ -199,6 +199,7 @@ function drawSettings() {
   const g = ctx; g.fillStyle = 'rgba(5,8,18,0.75)'; g.fillRect(0, 0, W, H);
   uiButtons = [];
   text('AJUSTES', W / 2, H * 0.1, H * 0.07, '#ffffff', 'center', 900, true);
+  text('Modelos 3D de los coches: Kenney (kenney.nl) · licencia CC0', W / 2, H * 0.975, H * 0.026, '#7f91a6', 'center', 600);
   const rows = [
     ['music', 'Música: ' + (save.music ? 'Sí' : 'No')], ['sfx', 'Efectos y motor: ' + (save.sfx ? 'Sí' : 'No')],
     ['autoGas', 'Acelerador: ' + (save.autoGas ? 'Automático' : 'Botón GAS')], ['tilt', 'Dirección: ' + (save.tilt ? 'Inclinar el móvil' : 'Botones')],

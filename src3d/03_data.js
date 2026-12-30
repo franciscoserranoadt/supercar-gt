@@ -28,6 +28,9 @@ const CARS = [
   { cls: 'kart', name: 'Kart Piruleta', tag: 'Kart 125 cc · La Piruleta', top: 122, acc: 1.04, grip: 1.03, nitro: 3.0, price: 0, paint: 6, livery: ['#ff4fa3', '#ffffff'], st: { len: 1.85, wid: 1.4, kart: true } }
 ];
 CARS.forEach((c, i) => { c.cls = c.cls || 'gt'; if (c.cls === 'gt') c.eng = ['v12', 'v10', 'f6', 'v8', 'v8', 'v12'][i]; });
+// modelos 3D de Kenney (CC0) para cada coche
+{ const MOD = { gt: ['sedan-sports', 'hatchback-sports', 'sedan', 'suv-luxury', 'sedan-sports', 'hatchback-sports'], f1: ['race', 'race-future', 'race', 'race-future', 'race', 'race-future'], kart: ['kart-oopi', 'kart-oozi', 'kart-oodi', 'kart-ooli'] };
+  const cnt = { gt: 0, f1: 0, kart: 0 }; CARS.forEach(c => { c.model = MOD[c.cls][cnt[c.cls]++]; }); }
 function engineType(m) { return CARS[m].eng || CLASSES[CARS[m].cls].P.eng; }
 // física de cada categoría (GT = la de siempre, sin tocar)
 const CLASSES = {
